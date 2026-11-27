@@ -3,10 +3,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   Check,
+  Clock,
   Columns2,
   Copy,
   Eye,
   GripVertical,
+  Keyboard,
   Minus,
   Plus,
   RefreshCw,
@@ -16,7 +18,13 @@ import {
   Zap,
 } from "lucide-react";
 import { SquadSyncClient, SyncStatus, SyncWirePayload } from "./squadSync";
-import { EnemyTimerRow, InitialPayload, LiveMatchState, TimerAppSettings } from "./types";
+import {
+  EnemyTimerRow,
+  HotkeyEventPayload,
+  InitialPayload,
+  LiveMatchState,
+  TimerAppSettings,
+} from "./types";
 
 interface ActiveTimer {
   endEpochMs: number;
@@ -35,6 +43,7 @@ const SCALE_METRICS: Record<
     iconPx: number;
     avatarPx: number;
     cdText: string;
+    clockText: string;
     posText: string;
     gapPx: number;
   }
@@ -43,6 +52,7 @@ const SCALE_METRICS: Record<
     iconPx: 22,
     avatarPx: 22,
     cdText: "text-[9.5px]",
+    clockText: "text-[8.5px]",
     posText: "text-[8px]",
     gapPx: 2,
   },
@@ -50,6 +60,7 @@ const SCALE_METRICS: Record<
     iconPx: 26,
     avatarPx: 26,
     cdText: "text-[10.5px]",
+    clockText: "text-[9.5px]",
     posText: "text-[8.5px]",
     gapPx: 3,
   },
@@ -57,6 +68,7 @@ const SCALE_METRICS: Record<
     iconPx: 30,
     avatarPx: 30,
     cdText: "text-[11.5px]",
+    clockText: "text-[10.5px]",
     posText: "text-[9px]",
     gapPx: 3,
   },
@@ -83,28 +95,53 @@ function formatShortRemaining(secs: number): string {
   return `${secs}`;
 }
 
-function shortSpellLabel(spellId: string, nameVi: string): string {
+function formatCompactChatClock(secs: number): string {
+  const s = Math.max(0, Math.floor(secs));
+  const mm = Math.floor(s / 60);
+  const ss = s % 60;
+  return `${mm}${ss.toString().padStart(2, "0")}`;
+}
+
+function shortChatRole(pos: string): string {
+  switch (pos.toUpperCase()) {
+    case "TOP":
+      return "top";
+    case "JGL":
+      return "jg";
+    case "MID":
+      return "mid";
+    case "ADC":
+      return "ad";
+    case "SUP":
+      return "sp";
+    default:
+      return "lane";
+  }
+}
+
+function shortChatSpell(spellId: string, slot: TimerSlotKey): string {
+  if (slot === "R") return "r";
   switch (spellId) {
     case "SummonerFlash":
-      return "Flash";
+      return "f";
     case "SummonerTeleport":
-      return "TP";
+      return "tp";
     case "SummonerDot":
-      return "Ignite";
-    case "SummonerHaste":
-      return "Ghost";
+      return "ign";
     case "SummonerExhaust":
-      return "Exh";
+      return "exh";
     case "SummonerBarrier":
-      return "Bar";
-    case "SummonerBoost":
-      return "Cleanse";
+      return "bar";
     case "SummonerHeal":
-      return "Heal";
+      return "heal";
+    case "SummonerHaste":
+      return "ghost";
+    case "SummonerBoost":
+      return "cln";
     case "SummonerSmite":
-      return "Smite";
+      return "sm";
     default:
-      return nameVi;
+      return slot.toLowerCase();
   }
 }
 
@@ -157,6 +194,8 @@ function App() {
   const [showSyncPanel, setShowSyncPanel] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>({ connected: false, peerCount: 0 });
   const [syncNotice, setSyncNotice] = useState("");
+  const [hotkeysEnabled, setHotkeysEnabled] = useState(true);
+  const [timeDisplayMode, setTimeDisplayMode] = useState<"countdown" | "clock">("countdown");
 
   const boxRef = useRef<HTMLDivElement | null>(null);
   const lastFitRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
@@ -175,6 +214,8 @@ function App() {
   matchStateRef.current = matchState;
   const syncClientRef = useRef<SquadSyncClient | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
+  const lastTouchedRef = useRef<{ slotIndex: number; slot: TimerSlotKey } | null>(null);
+  const hotkeyHandlerRef = useRef<(ev: HotkeyEventPayload) => void>(() => {});
 
   const flashSyncNotice = (msg: string) => {
     setSyncNotice(msg);
@@ -200,6 +241,10 @@ function App() {
       setOpacity(payload.settings.opacity || 0.9);
       setSyncEnabled(payload.settings.syncEnabled ?? true);
       setSquadCode((payload.settings.squadCode || "").toUpperCase());
+      setHotkeysEnabled(payload.settings.hotkeysEnabled ?? true);
+      setTimeDisplayMode(
+        payload.settings.timeDisplayMode === "clock" ? "clock" : "countdown"
+      );
       prevInGameRef.current = payload.matchState.inGame;
       lastSyncRef.current = {
         gameTimeSecs: payload.matchState.gameTimeSecs,
@@ -226,8 +271,13 @@ function App() {
       setMatchState(next);
     });
 
+    const unlistenHotkey = listen<HotkeyEventPayload>("global-hotkey", (event) => {
+      hotkeyHandlerRef.current(event.payload);
+    });
+
     return () => {
       unlisten.then((fn) => fn());
+      unlistenHotkey.then((fn) => fn());
     };
   }, []);
 
@@ -368,36 +418,6 @@ function App() {
     };
   }, [activeRoomKey]);
 
-  // Auto-fit window using scrollWidth/scrollHeight so edges are never clipped
-  useEffect(() => {
-    const el = boxRef.current;
-    if (!el) return;
-
-    const fit = () => {
-      const rect = el.getBoundingClientRect();
-      const w = Math.max(Math.ceil(rect.width), Math.ceil(el.scrollWidth));
-      const h = Math.max(Math.ceil(rect.height), Math.ceil(el.scrollHeight));
-      if (
-        w > 20 &&
-        h > 16 &&
-        (Math.abs(w - lastFitRef.current.w) >= 2 ||
-          Math.abs(h - lastFitRef.current.h) >= 2)
-      ) {
-        lastFitRef.current = { w, h };
-        invoke("cmd_fit_window_size", { width: w, height: h });
-      }
-    };
-
-    fit();
-    const timer = window.setTimeout(fit, 120);
-    const ro = new ResizeObserver(fit);
-    ro.observe(el);
-    return () => {
-      window.clearTimeout(timer);
-      ro.disconnect();
-    };
-  }, [matchState, layout, scale, collapsed, showSyncPanel]);
-
   // 250ms tick for crisp countdown & auto-cleanup
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -446,6 +466,70 @@ function App() {
     return lastSyncRef.current.gameTimeSecs + Math.max(0, elapsed);
   }, [matchState?.inGame, nowMs]);
 
+  const activeChatHintLine = useMemo(() => {
+    if (!matchState) return "";
+    const items: Array<{ remSecs: number; text: string }> = [];
+    for (const enemy of matchState.enemies) {
+      const role = shortChatRole(enemy.position);
+      for (const slot of ["D", "F", "R"] as TimerSlotKey[]) {
+        const t = timers[`${enemy.slotIndex}-${slot}`];
+        if (!t || t.endEpochMs <= nowMs) continue;
+        const remSecs = (t.endEpochMs - nowMs) / 1000;
+        const spellId =
+          slot === "D" ? enemy.spellD.id : slot === "F" ? enemy.spellF.id : "R";
+        const sp = shortChatSpell(spellId, slot);
+        const timeStr = matchState.inGame
+          ? formatCompactChatClock(currentEstimatedGameSecs + remSecs)
+          : `${Math.ceil(remSecs)}s`;
+        items.push({ remSecs, text: `${role} ${sp} ${timeStr}` });
+      }
+    }
+    items.sort((a, b) => a.remSecs - b.remSecs);
+    return items
+      .slice(0, 4)
+      .map((i) => i.text)
+      .join("  ");
+  }, [matchState, timers, nowMs, currentEstimatedGameSecs]);
+
+  // Auto-fit window using scrollWidth/scrollHeight so edges are never clipped
+  useEffect(() => {
+    const el = boxRef.current;
+    if (!el) return;
+
+    const fit = () => {
+      const rect = el.getBoundingClientRect();
+      const w = Math.max(Math.ceil(rect.width), Math.ceil(el.scrollWidth));
+      const h = Math.max(Math.ceil(rect.height), Math.ceil(el.scrollHeight));
+      if (
+        w > 20 &&
+        h > 16 &&
+        (Math.abs(w - lastFitRef.current.w) >= 2 ||
+          Math.abs(h - lastFitRef.current.h) >= 2)
+      ) {
+        lastFitRef.current = { w, h };
+        invoke("cmd_fit_window_size", { width: w, height: h });
+      }
+    };
+
+    fit();
+    const timer = window.setTimeout(fit, 120);
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => {
+      window.clearTimeout(timer);
+      ro.disconnect();
+    };
+  }, [
+    matchState,
+    layout,
+    scale,
+    collapsed,
+    showSyncPanel,
+    timeDisplayMode,
+    Boolean(activeChatHintLine),
+    hotkeysEnabled,
+  ]);
+
   const isCosmicEnabled = (enemy: EnemyTimerRow): boolean => {
     if (cosmicOverrides[enemy.slotIndex] !== undefined) {
       return cosmicOverrides[enemy.slotIndex];
@@ -468,6 +552,7 @@ function App() {
     const cur = Date.now();
     const ms = matchStateRef.current;
     const target = ms ? `${getEnemySyncKey(ms.enemies, enemy)}:${slot}` : "";
+    lastTouchedRef.current = { slotIndex: enemy.slotIndex, slot };
 
     const existing = timersRef.current[key];
     // Collision guard: teammate just started this timer (< 2.5s ago), confirm without subtracting -5s
@@ -650,20 +735,18 @@ function App() {
     const parts: string[] = [];
 
     for (const enemy of matchState.enemies) {
+      const role = shortChatRole(enemy.position);
       for (const slot of ["D", "F", "R"] as TimerSlotKey[]) {
         const t = timers[`${enemy.slotIndex}-${slot}`];
         if (!t || t.endEpochMs <= cur) continue;
         const remSecs = (t.endEpochMs - cur) / 1000;
-        const label =
-          slot === "R"
-            ? "R"
-            : slot === "D"
-            ? shortSpellLabel(enemy.spellD.id, enemy.spellD.nameVi)
-            : shortSpellLabel(enemy.spellF.id, enemy.spellF.nameVi);
+        const spellId =
+          slot === "D" ? enemy.spellD.id : slot === "F" ? enemy.spellF.id : "R";
+        const sp = shortChatSpell(spellId, slot);
         const readyAt = matchState.inGame
-          ? formatGameClock(currentEstimatedGameSecs + remSecs)
+          ? formatCompactChatClock(currentEstimatedGameSecs + remSecs)
           : `${Math.ceil(remSecs)}s`;
-        parts.push(`${enemy.position} ${label} ${readyAt}`);
+        parts.push(`${role} ${sp} ${readyAt}`);
       }
     }
 
@@ -674,6 +757,18 @@ function App() {
     await invoke("cmd_copy_text", { text: out });
     setCopiedNotice(true);
     window.setTimeout(() => setCopiedNotice(false), 1500);
+  };
+
+  const toggleTimeDisplayMode = async () => {
+    const next = timeDisplayMode === "clock" ? "countdown" : "clock";
+    setTimeDisplayMode(next);
+    await invoke("cmd_save_time_display_mode", { mode: next });
+  };
+
+  const toggleHotkeysEnabled = async () => {
+    const next = !hotkeysEnabled;
+    setHotkeysEnabled(next);
+    await invoke("cmd_set_hotkeys_enabled", { enabled: next });
   };
 
   const toggleLayout = async () => {
@@ -699,6 +794,52 @@ function App() {
     const next = opacity > 0.85 ? 0.72 : opacity > 0.62 ? 0.52 : 0.95;
     setOpacity(next);
     await invoke("cmd_save_opacity", { opacity: next });
+  };
+
+  hotkeyHandlerRef.current = (ev: HotkeyEventPayload) => {
+    const ms = matchStateRef.current;
+    if (ev.action === "toggle_time_mode") {
+      void toggleTimeDisplayMode();
+      return;
+    }
+    if (ev.action === "toggle_collapse") {
+      void toggleCollapse();
+      return;
+    }
+    if (ev.action === "undo") {
+      const last = lastTouchedRef.current;
+      if (!last || !ms) return;
+      const enemy = ms.enemies.find((e) => e.slotIndex === last.slotIndex);
+      if (!enemy) return;
+      const key = `${enemy.slotIndex}-${last.slot}`;
+      const hadTimer = Boolean(timersRef.current[key]);
+      setTimers((prev) => {
+        if (!prev[key]) return prev;
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      });
+      if (hadTimer) {
+        const target = `${getEnemySyncKey(ms.enemies, enemy)}:${last.slot}`;
+        syncClientRef.current?.send({ op: "reset", target });
+      }
+      lastTouchedRef.current = null;
+      return;
+    }
+
+    if (!ms) return;
+    const enemy = ms.enemies[ev.index];
+    if (!enemy) return;
+
+    if (ev.action === "flash") {
+      const slot: TimerSlotKey = enemy.spellD.id === "SummonerFlash" ? "D" : "F";
+      handleTimerClick(enemy, slot);
+    } else if (ev.action === "ult") {
+      handleTimerClick(enemy, "R");
+    } else if (ev.action === "other_spell") {
+      const slot: TimerSlotKey = enemy.spellD.id === "SummonerFlash" ? "F" : "D";
+      handleTimerClick(enemy, slot);
+    }
   };
 
   const m = SCALE_METRICS[scale];
@@ -764,12 +905,14 @@ function App() {
         {remaining > 0 && (
           <div className="absolute inset-0 flex items-center justify-center">
             <span
-              className={`font-black leading-none tracking-tighter ${m.cdText} ${
-                isUrgent ? "text-[#FF6B7F]" : "text-[#F0E6D2]"
-              }`}
+              className={`font-black leading-none tracking-tighter ${
+                timeDisplayMode === "clock" && matchState?.inGame ? m.clockText : m.cdText
+              } ${isUrgent ? "text-[#FF6B7F]" : "text-[#F0E6D2]"}`}
               style={{ textShadow: "0 1px 2px #000, 0 0 3px #000" }}
             >
-              {formatShortRemaining(remaining)}
+              {timeDisplayMode === "clock" && matchState?.inGame
+                ? formatGameClock(currentEstimatedGameSecs + remaining)
+                : formatShortRemaining(remaining)}
             </span>
           </div>
         )}
@@ -858,6 +1001,38 @@ function App() {
                 className="p-0.5 rounded hover:bg-[#C8AA6E]/20 text-[#A09B8C] hover:text-[#F0E6D2]"
               >
                 <Eye className="w-2.5 h-2.5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleTimeDisplayMode}
+                title="Đổi hiển thị: Đếm lùi (245s) ↔ Giờ game & Nhắc gõ chat (Alt+9)"
+                className={`p-0.5 rounded hover:bg-[#C8AA6E]/20 ${
+                  timeDisplayMode === "clock"
+                    ? "text-[#0AC8B9]"
+                    : "text-[#A09B8C] hover:text-[#F0E6D2]"
+                }`}
+              >
+                <Clock className="w-2.5 h-2.5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleHotkeysEnabled}
+                title={
+                  `Phím tắt nhanh (${hotkeysEnabled ? "ĐANG BẬT" : "ĐANG TẮT"}):\n` +
+                  `• Alt + 1..5: Bấm Flash địch (-5s nếu đang đếm)\n` +
+                  `• Ctrl + Alt + 1..5: Bấm Chiêu cuối (R)\n` +
+                  `• Alt + Shift + 1..5: Bấm Phép phụ còn lại\n` +
+                  `• Alt + Backspace: Hoàn tác / Reset ô vừa bấm\n` +
+                  `• Alt + 9: Đổi Đếm lùi ↔ Giờ game & Nhắc gõ chat\n` +
+                  `• Alt + 0: Thu gọn / Mở rộng`
+                }
+                className={`p-0.5 rounded hover:bg-[#C8AA6E]/20 ${
+                  hotkeysEnabled ? "text-[#0AC8B9]" : "text-[#A09B8C]/45"
+                }`}
+              >
+                <Keyboard className="w-2.5 h-2.5" />
               </button>
 
               <button
@@ -966,6 +1141,18 @@ function App() {
         </div>
       )}
 
+      {/* Pro Chat Hint Strip in Clock Mode */}
+      {timeDisplayMode === "clock" && !collapsed && activeChatHintLine && (
+        <button
+          type="button"
+          onClick={handleCopyTimers}
+          title="Nhìn lướt để gõ nhanh vào chat (VD: mid 1310) hoặc bấm để Copy"
+          className="rounded bg-[#06101E]/90 border border-[#0AC8B9]/40 px-1.5 py-[2px] text-[8.5px] font-mono font-bold text-[#0AC8B9] whitespace-nowrap shadow-[0_1px_4px_rgba(0,0,0,0.9)] hover:border-[#0AC8B9]"
+        >
+          {activeChatHintLine}
+        </button>
+      )}
+
       {/* Floating Transparent Icon Grid */}
       {!collapsed && (
         <div
@@ -984,6 +1171,11 @@ function App() {
                 >
                   <div className="w-full flex items-center justify-between gap-1">
                     <div className="flex items-center gap-0.5">
+                      {hotkeysEnabled && (
+                        <span className="bg-[#010A13] border border-[#0AC8B9]/65 rounded-sm px-[2px] text-[6.5px] font-black leading-none text-[#0AC8B9]">
+                          {enemy.slotIndex + 1}
+                        </span>
+                      )}
                       {enemy.championIconUrl ? (
                         <img
                           src={enemy.championIconUrl}
@@ -1054,6 +1246,11 @@ function App() {
                   <span className="absolute -bottom-0.5 -right-0.5 bg-[#010A13] border border-[#C8AA6E]/60 rounded-sm px-[2px] text-[7px] font-bold leading-none text-[#F0E6D2]">
                     {enemy.level}
                   </span>
+                  {hotkeysEnabled && (
+                    <span className="absolute -top-0.5 -left-0.5 bg-[#010A13] border border-[#0AC8B9]/65 rounded-sm px-[2px] text-[6.5px] font-black leading-none text-[#0AC8B9]">
+                      {enemy.slotIndex + 1}
+                    </span>
+                  )}
                 </div>
 
                 {renderSlotButton(enemy, "D")}

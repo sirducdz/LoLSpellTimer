@@ -1,4 +1,5 @@
 pub mod ddragon;
+pub mod hotkeys;
 pub mod live_game;
 pub mod models;
 pub mod win_overlay;
@@ -7,6 +8,7 @@ use ddragon::{
     ensure_lol_borderless_window_mode, generate_squad_code, load_cached_ddragon, load_settings,
     refresh_ddragon_from_web, save_settings, DDragonStore,
 };
+use hotkeys::{spawn_hotkey_listener, HotkeyController};
 use live_game::{build_demo_match_state, fetch_live_or_demo};
 use models::{InitialPayload, LiveMatchState, TimerAppSettings};
 use std::sync::{Arc, Mutex, RwLock};
@@ -24,6 +26,7 @@ pub struct TimerSharedState {
     pub ddragon: Arc<RwLock<DDragonStore>>,
     pub live: Arc<RwLock<LiveMatchState>>,
     pub drag: SharedDrag,
+    pub hotkeys: Mutex<Option<HotkeyController>>,
 }
 
 #[tauri::command]
@@ -115,6 +118,31 @@ fn cmd_save_sync_settings(sync_enabled: bool, squad_code: String) -> TimerAppSet
 }
 
 #[tauri::command]
+fn cmd_set_hotkeys_enabled(enabled: bool, state: State<'_, TimerSharedState>) -> TimerAppSettings {
+    let mut s = load_settings();
+    s.hotkeys_enabled = enabled;
+    save_settings(&s);
+    if let Ok(guard) = state.hotkeys.lock() {
+        if let Some(ctrl) = guard.as_ref() {
+            ctrl.set_enabled(enabled);
+        }
+    }
+    s
+}
+
+#[tauri::command]
+fn cmd_save_time_display_mode(mode: String) -> TimerAppSettings {
+    let mut s = load_settings();
+    s.time_display_mode = if mode == "clock" {
+        "clock".to_string()
+    } else {
+        "countdown".to_string()
+    };
+    save_settings(&s);
+    s
+}
+
+#[tauri::command]
 fn cmd_quit_timer(app: AppHandle) {
     app.exit(0);
 }
@@ -186,6 +214,7 @@ pub fn run() {
         ddragon: Arc::new(RwLock::new(store)),
         live: Arc::new(RwLock::new(initial_demo)),
         drag: Arc::new(Mutex::new(DragTracker::default())),
+        hotkeys: Mutex::new(None),
     };
 
     tauri::Builder::default()
@@ -208,15 +237,22 @@ pub fn run() {
             cmd_copy_text,
             cmd_read_clipboard,
             cmd_save_sync_settings,
+            cmd_set_hotkeys_enabled,
+            cmd_save_time_display_mode,
             cmd_quit_timer,
         ])
         .setup(|app| {
             ensure_lol_borderless_window_mode();
             setup_tray(app.handle())?;
 
+            let saved = load_settings();
+            let hk_ctrl = spawn_hotkey_listener(app.handle().clone(), saved.hotkeys_enabled);
+            if let Ok(mut guard) = app.state::<TimerSharedState>().hotkeys.lock() {
+                *guard = Some(hk_ctrl);
+            }
+
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.set_shadow(false);
-                let saved = load_settings();
                 restore_saved_position(&win);
                 resize_for_layout(&win, &saved.layout, false);
                 apply_noactivate_topmost(&win);

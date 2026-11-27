@@ -58,6 +58,14 @@ fn default_sync_enabled() -> bool {
     true
 }
 
+fn default_hotkeys_enabled() -> bool {
+    true
+}
+
+fn default_time_display_mode() -> String {
+    "countdown".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TimerAppSettings {
@@ -71,6 +79,10 @@ pub struct TimerAppSettings {
     pub sync_enabled: bool,
     #[serde(default)]
     pub squad_code: String,
+    #[serde(default = "default_hotkeys_enabled")]
+    pub hotkeys_enabled: bool,
+    #[serde(default = "default_time_display_mode")]
+    pub time_display_mode: String,
 }
 
 impl Default for TimerAppSettings {
@@ -83,6 +95,8 @@ impl Default for TimerAppSettings {
             scale: "S".to_string(),
             sync_enabled: true,
             squad_code: String::new(),
+            hotkeys_enabled: true,
+            time_display_mode: "countdown".to_string(),
         }
     }
 }
