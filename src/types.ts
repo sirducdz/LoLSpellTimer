@@ -48,13 +48,6 @@ export interface TimerAppSettings {
   scale?: "S" | "M" | "L" | string;
   syncEnabled?: boolean;
   squadCode?: string;
-  hotkeysEnabled?: boolean;
-  timeDisplayMode?: "countdown" | "clock" | string;
-}
-
-export interface HotkeyEventPayload {
-  action: string;
-  index: number;
 }
 
 export interface InitialPayload {

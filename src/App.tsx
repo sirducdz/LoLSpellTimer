@@ -2,17 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
-  Check,
-  Clock,
   Columns2,
-  Copy,
   Eye,
   GripVertical,
-  Keyboard,
   Minus,
   Plus,
   RefreshCw,
   Rows3,
+  SlidersHorizontal,
   Users,
   X,
   Zap,
@@ -20,7 +17,6 @@ import {
 import { SquadSyncClient, SyncStatus, SyncWirePayload } from "./squadSync";
 import {
   EnemyTimerRow,
-  HotkeyEventPayload,
   InitialPayload,
   LiveMatchState,
   TimerAppSettings,
@@ -43,7 +39,6 @@ const SCALE_METRICS: Record<
     iconPx: number;
     avatarPx: number;
     cdText: string;
-    clockText: string;
     posText: string;
     gapPx: number;
   }
@@ -52,7 +47,6 @@ const SCALE_METRICS: Record<
     iconPx: 22,
     avatarPx: 22,
     cdText: "text-[9.5px]",
-    clockText: "text-[8.5px]",
     posText: "text-[8px]",
     gapPx: 2,
   },
@@ -60,7 +54,6 @@ const SCALE_METRICS: Record<
     iconPx: 26,
     avatarPx: 26,
     cdText: "text-[10.5px]",
-    clockText: "text-[9.5px]",
     posText: "text-[8.5px]",
     gapPx: 3,
   },
@@ -68,7 +61,6 @@ const SCALE_METRICS: Record<
     iconPx: 30,
     avatarPx: 30,
     cdText: "text-[11.5px]",
-    clockText: "text-[10.5px]",
     posText: "text-[9px]",
     gapPx: 3,
   },
@@ -93,56 +85,6 @@ function formatShortRemaining(secs: number): string {
     return `${m}:${s.toString().padStart(2, "0")}`;
   }
   return `${secs}`;
-}
-
-function formatCompactChatClock(secs: number): string {
-  const s = Math.max(0, Math.floor(secs));
-  const mm = Math.floor(s / 60);
-  const ss = s % 60;
-  return `${mm}${ss.toString().padStart(2, "0")}`;
-}
-
-function shortChatRole(pos: string): string {
-  switch (pos.toUpperCase()) {
-    case "TOP":
-      return "top";
-    case "JGL":
-      return "jg";
-    case "MID":
-      return "mid";
-    case "ADC":
-      return "ad";
-    case "SUP":
-      return "sp";
-    default:
-      return "lane";
-  }
-}
-
-function shortChatSpell(spellId: string, slot: TimerSlotKey): string {
-  if (slot === "R") return "r";
-  switch (spellId) {
-    case "SummonerFlash":
-      return "f";
-    case "SummonerTeleport":
-      return "tp";
-    case "SummonerDot":
-      return "ign";
-    case "SummonerExhaust":
-      return "exh";
-    case "SummonerBarrier":
-      return "bar";
-    case "SummonerHeal":
-      return "heal";
-    case "SummonerHaste":
-      return "ghost";
-    case "SummonerBoost":
-      return "cln";
-    case "SummonerSmite":
-      return "sm";
-    default:
-      return slot.toLowerCase();
-  }
 }
 
 function getEnemySyncKey(enemies: EnemyTimerRow[], enemy: EnemyTimerRow): string {
@@ -188,14 +130,12 @@ function App() {
   const [timers, setTimers] = useState<Record<string, ActiveTimer>>({});
   const [cosmicOverrides, setCosmicOverrides] = useState<Record<number, boolean>>({});
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [copiedNotice, setCopiedNotice] = useState(false);
   const [syncEnabled, setSyncEnabled] = useState(true);
   const [squadCode, setSquadCode] = useState("");
   const [showSyncPanel, setShowSyncPanel] = useState(false);
+  const [showSettingsPanel, setShowSettingsPanel] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>({ connected: false, peerCount: 0 });
   const [syncNotice, setSyncNotice] = useState("");
-  const [hotkeysEnabled, setHotkeysEnabled] = useState(true);
-  const [timeDisplayMode, setTimeDisplayMode] = useState<"countdown" | "clock">("countdown");
 
   const boxRef = useRef<HTMLDivElement | null>(null);
   const lastFitRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
@@ -214,8 +154,6 @@ function App() {
   matchStateRef.current = matchState;
   const syncClientRef = useRef<SquadSyncClient | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
-  const lastTouchedRef = useRef<{ slotIndex: number; slot: TimerSlotKey } | null>(null);
-  const hotkeyHandlerRef = useRef<(ev: HotkeyEventPayload) => void>(() => {});
 
   const flashSyncNotice = (msg: string) => {
     setSyncNotice(msg);
@@ -241,10 +179,6 @@ function App() {
       setOpacity(payload.settings.opacity || 0.9);
       setSyncEnabled(payload.settings.syncEnabled ?? true);
       setSquadCode((payload.settings.squadCode || "").toUpperCase());
-      setHotkeysEnabled(payload.settings.hotkeysEnabled ?? true);
-      setTimeDisplayMode(
-        payload.settings.timeDisplayMode === "clock" ? "clock" : "countdown"
-      );
       prevInGameRef.current = payload.matchState.inGame;
       lastSyncRef.current = {
         gameTimeSecs: payload.matchState.gameTimeSecs,
@@ -271,13 +205,8 @@ function App() {
       setMatchState(next);
     });
 
-    const unlistenHotkey = listen<HotkeyEventPayload>("global-hotkey", (event) => {
-      hotkeyHandlerRef.current(event.payload);
-    });
-
     return () => {
       unlisten.then((fn) => fn());
-      unlistenHotkey.then((fn) => fn());
     };
   }, []);
 
@@ -466,31 +395,6 @@ function App() {
     return lastSyncRef.current.gameTimeSecs + Math.max(0, elapsed);
   }, [matchState?.inGame, nowMs]);
 
-  const activeChatHintLine = useMemo(() => {
-    if (!matchState) return "";
-    const items: Array<{ remSecs: number; text: string }> = [];
-    for (const enemy of matchState.enemies) {
-      const role = shortChatRole(enemy.position);
-      for (const slot of ["D", "F", "R"] as TimerSlotKey[]) {
-        const t = timers[`${enemy.slotIndex}-${slot}`];
-        if (!t || t.endEpochMs <= nowMs) continue;
-        const remSecs = (t.endEpochMs - nowMs) / 1000;
-        const spellId =
-          slot === "D" ? enemy.spellD.id : slot === "F" ? enemy.spellF.id : "R";
-        const sp = shortChatSpell(spellId, slot);
-        const timeStr = matchState.inGame
-          ? formatCompactChatClock(currentEstimatedGameSecs + remSecs)
-          : `${Math.ceil(remSecs)}s`;
-        items.push({ remSecs, text: `${role} ${sp} ${timeStr}` });
-      }
-    }
-    items.sort((a, b) => a.remSecs - b.remSecs);
-    return items
-      .slice(0, 4)
-      .map((i) => i.text)
-      .join("  ");
-  }, [matchState, timers, nowMs, currentEstimatedGameSecs]);
-
   // Auto-fit window using scrollWidth/scrollHeight so edges are never clipped
   useEffect(() => {
     const el = boxRef.current;
@@ -525,9 +429,7 @@ function App() {
     scale,
     collapsed,
     showSyncPanel,
-    timeDisplayMode,
-    Boolean(activeChatHintLine),
-    hotkeysEnabled,
+    showSettingsPanel,
   ]);
 
   const isCosmicEnabled = (enemy: EnemyTimerRow): boolean => {
@@ -552,7 +454,6 @@ function App() {
     const cur = Date.now();
     const ms = matchStateRef.current;
     const target = ms ? `${getEnemySyncKey(ms.enemies, enemy)}:${slot}` : "";
-    lastTouchedRef.current = { slotIndex: enemy.slotIndex, slot };
 
     const existing = timersRef.current[key];
     // Collision guard: teammate just started this timer (< 2.5s ago), confirm without subtracting -5s
@@ -729,48 +630,6 @@ function App() {
     }
   };
 
-  const handleCopyTimers = async () => {
-    if (!matchState) return;
-    const cur = Date.now();
-    const parts: string[] = [];
-
-    for (const enemy of matchState.enemies) {
-      const role = shortChatRole(enemy.position);
-      for (const slot of ["D", "F", "R"] as TimerSlotKey[]) {
-        const t = timers[`${enemy.slotIndex}-${slot}`];
-        if (!t || t.endEpochMs <= cur) continue;
-        const remSecs = (t.endEpochMs - cur) / 1000;
-        const spellId =
-          slot === "D" ? enemy.spellD.id : slot === "F" ? enemy.spellF.id : "R";
-        const sp = shortChatSpell(spellId, slot);
-        const readyAt = matchState.inGame
-          ? formatCompactChatClock(currentEstimatedGameSecs + remSecs)
-          : `${Math.ceil(remSecs)}s`;
-        parts.push(`${role} ${sp} ${readyAt}`);
-      }
-    }
-
-    const out =
-      parts.length > 0
-        ? parts.join(" | ")
-        : "Chưa có phép hoặc chiêu cuối nào đang đếm.";
-    await invoke("cmd_copy_text", { text: out });
-    setCopiedNotice(true);
-    window.setTimeout(() => setCopiedNotice(false), 1500);
-  };
-
-  const toggleTimeDisplayMode = async () => {
-    const next = timeDisplayMode === "clock" ? "countdown" : "clock";
-    setTimeDisplayMode(next);
-    await invoke("cmd_save_time_display_mode", { mode: next });
-  };
-
-  const toggleHotkeysEnabled = async () => {
-    const next = !hotkeysEnabled;
-    setHotkeysEnabled(next);
-    await invoke("cmd_set_hotkeys_enabled", { enabled: next });
-  };
-
   const toggleLayout = async () => {
     const next = layout === "vertical" ? "horizontal" : "vertical";
     setLayout(next);
@@ -778,8 +637,7 @@ function App() {
     await invoke("cmd_set_layout_and_collapse", { layout: next, collapsed: false });
   };
 
-  const cycleScale = async () => {
-    const next: OverlayScale = scale === "S" ? "M" : scale === "M" ? "L" : "S";
+  const handleSelectScale = async (next: OverlayScale) => {
     setScale(next);
     await invoke("cmd_save_scale", { scale: next });
   };
@@ -794,52 +652,6 @@ function App() {
     const next = opacity > 0.85 ? 0.72 : opacity > 0.62 ? 0.52 : 0.95;
     setOpacity(next);
     await invoke("cmd_save_opacity", { opacity: next });
-  };
-
-  hotkeyHandlerRef.current = (ev: HotkeyEventPayload) => {
-    const ms = matchStateRef.current;
-    if (ev.action === "toggle_time_mode") {
-      void toggleTimeDisplayMode();
-      return;
-    }
-    if (ev.action === "toggle_collapse") {
-      void toggleCollapse();
-      return;
-    }
-    if (ev.action === "undo") {
-      const last = lastTouchedRef.current;
-      if (!last || !ms) return;
-      const enemy = ms.enemies.find((e) => e.slotIndex === last.slotIndex);
-      if (!enemy) return;
-      const key = `${enemy.slotIndex}-${last.slot}`;
-      const hadTimer = Boolean(timersRef.current[key]);
-      setTimers((prev) => {
-        if (!prev[key]) return prev;
-        const copy = { ...prev };
-        delete copy[key];
-        return copy;
-      });
-      if (hadTimer) {
-        const target = `${getEnemySyncKey(ms.enemies, enemy)}:${last.slot}`;
-        syncClientRef.current?.send({ op: "reset", target });
-      }
-      lastTouchedRef.current = null;
-      return;
-    }
-
-    if (!ms) return;
-    const enemy = ms.enemies[ev.index];
-    if (!enemy) return;
-
-    if (ev.action === "flash") {
-      const slot: TimerSlotKey = enemy.spellD.id === "SummonerFlash" ? "D" : "F";
-      handleTimerClick(enemy, slot);
-    } else if (ev.action === "ult") {
-      handleTimerClick(enemy, "R");
-    } else if (ev.action === "other_spell") {
-      const slot: TimerSlotKey = enemy.spellD.id === "SummonerFlash" ? "F" : "D";
-      handleTimerClick(enemy, slot);
-    }
   };
 
   const m = SCALE_METRICS[scale];
@@ -905,14 +717,12 @@ function App() {
         {remaining > 0 && (
           <div className="absolute inset-0 flex items-center justify-center">
             <span
-              className={`font-black leading-none tracking-tighter ${
-                timeDisplayMode === "clock" && matchState?.inGame ? m.clockText : m.cdText
-              } ${isUrgent ? "text-[#FF6B7F]" : "text-[#F0E6D2]"}`}
+              className={`font-black leading-none tracking-tighter ${m.cdText} ${
+                isUrgent ? "text-[#FF6B7F]" : "text-[#F0E6D2]"
+              }`}
               style={{ textShadow: "0 1px 2px #000, 0 0 3px #000" }}
             >
-              {timeDisplayMode === "clock" && matchState?.inGame
-                ? formatGameClock(currentEstimatedGameSecs + remaining)
-                : formatShortRemaining(remaining)}
+              {formatShortRemaining(remaining)}
             </span>
           </div>
         )}
@@ -933,111 +743,42 @@ function App() {
   return (
     <div
       ref={boxRef}
-      className="inline-flex flex-col items-start p-1 gap-1 bg-transparent select-none group"
+      className={
+        collapsed
+          ? "inline-flex flex-col items-start p-1 gap-1 bg-transparent select-none group"
+          : "inline-flex flex-col items-stretch p-1 gap-1 bg-transparent select-none group"
+      }
       style={{ opacity }}
     >
-      {/* Floating Transparent Pill Toolbar */}
-      <div className="rounded-full bg-[#06101E]/75 border border-[#C8AA6E]/35 px-1.5 h-[18px] whitespace-nowrap inline-flex items-center gap-1 shadow-[0_1px_4px_rgba(0,0,0,0.85)] opacity-55 group-hover:opacity-100 transition-opacity">
+      {/* Sleek Flush Micro-Header */}
+      <div className="w-full rounded-md bg-[#071220]/80 border border-[#C8AA6E]/35 px-1 h-[18px] flex items-center justify-between gap-1 shadow-[0_1px_4px_rgba(0,0,0,0.85)] opacity-60 group-hover:opacity-100 transition-opacity">
         <div
           onMouseDown={() => {
             draggingRef.current = true;
             invoke("cmd_begin_drag");
           }}
-          className="inline-flex items-center gap-0.5 cursor-move py-0.5"
+          className="flex items-center gap-1 cursor-move py-0.5 min-w-0 flex-1"
           title="Kéo thả để đặt vị trí"
         >
           <GripVertical className="w-2.5 h-2.5 text-[#C8AA6E] shrink-0" />
-          <span
-            className={`text-[9px] font-bold leading-none ${
-              matchState.inGame ? "text-[#0AC8B9]" : "text-[#C8AA6E]"
-            }`}
-          >
-            {matchState.inGame ? formatGameClock(currentEstimatedGameSecs) : "DEMO"}
-          </span>
+          {matchState.inGame ? (
+            <span className="text-[8.5px] font-bold leading-none text-[#0AC8B9] tabular-nums">
+              {formatGameClock(currentEstimatedGameSecs)}
+            </span>
+          ) : (
+            <span className="w-1.5 h-1.5 rounded-full bg-[#C8AA6E]/80 shrink-0" />
+          )}
         </div>
 
-        <div className="inline-flex items-center gap-[1px] shrink-0">
+        <div className="flex items-center gap-[1px] shrink-0">
           {!collapsed && (
             <>
               <button
                 type="button"
-                onClick={handleCopyTimers}
-                title="Copy mốc giờ hồi vào Clipboard"
-                className="p-0.5 rounded hover:bg-[#C8AA6E]/20 text-[#C8AA6E]"
-              >
-                {copiedNotice ? (
-                  <Check className="w-2.5 h-2.5 text-[#0AC8B9]" />
-                ) : (
-                  <Copy className="w-2.5 h-2.5" />
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={cycleScale}
-                title={`Đổi kích cỡ (Hiện tại: ${scale})`}
-                className="px-0.5 text-[8px] font-black leading-none text-[#F0E6D2] hover:text-[#0AC8B9] rounded hover:bg-[#C8AA6E]/20"
-              >
-                {scale}
-              </button>
-
-              <button
-                type="button"
-                onClick={toggleLayout}
-                title={layout === "vertical" ? "Đổi sang Ngang" : "Đổi sang Dọc"}
-                className="p-0.5 rounded hover:bg-[#C8AA6E]/20 text-[#C8AA6E]"
-              >
-                {layout === "vertical" ? (
-                  <Columns2 className="w-2.5 h-2.5" />
-                ) : (
-                  <Rows3 className="w-2.5 h-2.5" />
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={cycleOpacity}
-                title={`Độ mờ: ${Math.round(opacity * 100)}%`}
-                className="p-0.5 rounded hover:bg-[#C8AA6E]/20 text-[#A09B8C] hover:text-[#F0E6D2]"
-              >
-                <Eye className="w-2.5 h-2.5" />
-              </button>
-
-              <button
-                type="button"
-                onClick={toggleTimeDisplayMode}
-                title="Đổi hiển thị: Đếm lùi (245s) ↔ Giờ game & Nhắc gõ chat (Alt+9)"
-                className={`p-0.5 rounded hover:bg-[#C8AA6E]/20 ${
-                  timeDisplayMode === "clock"
-                    ? "text-[#0AC8B9]"
-                    : "text-[#A09B8C] hover:text-[#F0E6D2]"
-                }`}
-              >
-                <Clock className="w-2.5 h-2.5" />
-              </button>
-
-              <button
-                type="button"
-                onClick={toggleHotkeysEnabled}
-                title={
-                  `Phím tắt nhanh (${hotkeysEnabled ? "ĐANG BẬT" : "ĐANG TẮT"}):\n` +
-                  `• Alt + 1..5: Bấm Flash địch (-5s nếu đang đếm)\n` +
-                  `• Ctrl + Alt + 1..5: Bấm Chiêu cuối (R)\n` +
-                  `• Alt + Shift + 1..5: Bấm Phép phụ còn lại\n` +
-                  `• Alt + Backspace: Hoàn tác / Reset ô vừa bấm\n` +
-                  `• Alt + 9: Đổi Đếm lùi ↔ Giờ game & Nhắc gõ chat\n` +
-                  `• Alt + 0: Thu gọn / Mở rộng`
-                }
-                className={`p-0.5 rounded hover:bg-[#C8AA6E]/20 ${
-                  hotkeysEnabled ? "text-[#0AC8B9]" : "text-[#A09B8C]/45"
-                }`}
-              >
-                <Keyboard className="w-2.5 h-2.5" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowSyncPanel((v) => !v)}
+                onClick={() => {
+                  setShowSyncPanel((v) => !v);
+                  setShowSettingsPanel(false);
+                }}
                 title={
                   !syncEnabled
                     ? "Đồng bộ tổ đội: Đang TẮT"
@@ -1048,6 +789,8 @@ function App() {
                     : "Đồng bộ tổ đội: Đang kết nối..."
                 }
                 className={`p-0.5 rounded hover:bg-[#C8AA6E]/20 inline-flex items-center gap-[1px] ${
+                  showSyncPanel ? "bg-[#C8AA6E]/20 " : ""
+                }${
                   !syncEnabled
                     ? "text-[#A09B8C]/45"
                     : syncStatus.peerCount > 0
@@ -1063,6 +806,22 @@ function App() {
                     {syncStatus.peerCount + 1}
                   </span>
                 )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSettingsPanel((v) => !v);
+                  setShowSyncPanel(false);
+                }}
+                title="Cài đặt hiển thị (Cỡ / Bố cục / Độ mờ)"
+                className={`p-0.5 rounded hover:bg-[#C8AA6E]/20 ${
+                  showSettingsPanel
+                    ? "text-[#0AC8B9] bg-[#C8AA6E]/20"
+                    : "text-[#A09B8C] hover:text-[#F0E6D2]"
+                }`}
+              >
+                <SlidersHorizontal className="w-2.5 h-2.5" />
               </button>
             </>
           )}
@@ -1087,70 +846,120 @@ function App() {
         </div>
       </div>
 
-      {/* Compact Squad Sync Bar */}
-      {showSyncPanel && !collapsed && (
-        <div className="rounded bg-[#06101E]/90 border border-[#C8AA6E]/45 px-1.5 h-[20px] whitespace-nowrap inline-flex items-center gap-1 shadow-[0_2px_6px_rgba(0,0,0,0.9)] text-[8.5px]">
-          <button
-            type="button"
-            onClick={handleToggleSyncEnabled}
-            title={syncEnabled ? "Bấm để tắt đồng bộ" : "Bấm để bật đồng bộ"}
-            className={`px-1 rounded font-black leading-tight ${
-              syncEnabled
-                ? "bg-[#0AC8B9]/20 text-[#0AC8B9]"
-                : "bg-[#A09B8C]/15 text-[#A09B8C]"
-            }`}
-          >
-            SYNC
-          </button>
+      {/* Compact Display Settings Drawer */}
+      {showSettingsPanel && !collapsed && (
+        <div className="w-full rounded bg-[#06101E]/[0.92] border border-[#C8AA6E]/40 p-1 flex flex-col gap-1 shadow-[0_2px_6px_rgba(0,0,0,0.9)] text-[8px]">
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[#A09B8C] font-semibold">Cỡ</span>
+            <div className="flex items-center gap-0.5">
+              {(["S", "M", "L"] as OverlayScale[]).map((sz) => (
+                <button
+                  key={sz}
+                  type="button"
+                  onClick={() => handleSelectScale(sz)}
+                  title={`Kích cỡ ${sz}`}
+                  className={`px-1.5 py-[1px] rounded font-black leading-tight transition-colors ${
+                    scale === sz
+                      ? "bg-[#0AC8B9]/25 text-[#0AC8B9] border border-[#0AC8B9]/60"
+                      : "bg-[#C8AA6E]/10 text-[#C8AA6E] border border-transparent hover:bg-[#C8AA6E]/25"
+                  }`}
+                >
+                  {sz}
+                </button>
+              ))}
+            </div>
+          </div>
 
-          {inLiveAutoMatch ? (
-            <span className="text-[#F0E6D2] font-bold">
-              AUTO •{" "}
-              <span className="text-[#0AC8B9]">
-                {syncStatus.peerCount > 0 ? `+${syncStatus.peerCount} bồ` : "Theo phe"}
+          <div className="flex items-center justify-between gap-1">
+            <button
+              type="button"
+              onClick={toggleLayout}
+              title={layout === "vertical" ? "Đổi sang Ngang" : "Đổi sang Dọc"}
+              className="flex-1 inline-flex items-center justify-center gap-0.5 px-1 py-[2px] rounded bg-[#C8AA6E]/15 hover:bg-[#C8AA6E]/25 text-[#C8AA6E] font-bold leading-none whitespace-nowrap"
+            >
+              {layout === "vertical" ? (
+                <>
+                  <Rows3 className="w-2.5 h-2.5 shrink-0" />
+                  <span>Dọc</span>
+                </>
+              ) : (
+                <>
+                  <Columns2 className="w-2.5 h-2.5 shrink-0" />
+                  <span>Ngang</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={cycleOpacity}
+              title="Đổi độ mờ nền"
+              className="flex-1 inline-flex items-center justify-center gap-0.5 px-1 py-[2px] rounded bg-[#C8AA6E]/15 hover:bg-[#C8AA6E]/25 text-[#F0E6D2] font-bold leading-none whitespace-nowrap"
+            >
+              <Eye className="w-2.5 h-2.5 shrink-0 text-[#C8AA6E]" />
+              <span>Mờ {Math.round(opacity * 100)}%</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Compact Squad Sync Drawer */}
+      {showSyncPanel && !collapsed && (
+        <div className="w-full rounded bg-[#06101E]/[0.92] border border-[#C8AA6E]/40 p-1 flex flex-col gap-1 shadow-[0_2px_6px_rgba(0,0,0,0.9)] text-[8px]">
+          <div className="flex items-center justify-between gap-1">
+            <button
+              type="button"
+              onClick={handleToggleSyncEnabled}
+              title={syncEnabled ? "Bấm để tắt đồng bộ" : "Bấm để bật đồng bộ"}
+              className={`px-1 py-[1px] rounded font-black leading-tight shrink-0 ${
+                syncEnabled
+                  ? "bg-[#0AC8B9]/20 text-[#0AC8B9]"
+                  : "bg-[#A09B8C]/15 text-[#A09B8C]"
+              }`}
+            >
+              SYNC
+            </button>
+
+            {inLiveAutoMatch ? (
+              <span className="text-[#F0E6D2] font-bold truncate">
+                AUTO •{" "}
+                <span className="text-[#0AC8B9]">
+                  {syncStatus.peerCount > 0 ? `+${syncStatus.peerCount} bồ` : "Theo phe"}
+                </span>
               </span>
-            </span>
-          ) : (
-            <>
+            ) : (
               <button
                 type="button"
                 onClick={handleCopySquadCode}
                 title="Bấm copy mã phòng để gửi bạn bè ghép thử"
-                className="font-mono font-bold text-[#F0E6D2] hover:text-[#0AC8B9] bg-[#C8AA6E]/15 px-1 rounded leading-tight"
+                className="font-mono font-bold text-[#F0E6D2] hover:text-[#0AC8B9] bg-[#C8AA6E]/15 px-1 py-[1px] rounded leading-tight truncate"
               >
                 {syncNotice || squadCode || "-----"}
               </button>
+            )}
+          </div>
+
+          {!inLiveAutoMatch && (
+            <div className="flex items-center justify-between gap-1">
               <button
                 type="button"
                 onClick={handlePasteSquadCode}
                 title="Copy mã từ bạn bè rồi bấm nút này để vào phòng"
-                className="px-1 rounded bg-[#0AC8B9]/20 text-[#0AC8B9] hover:bg-[#0AC8B9]/35 font-bold leading-tight"
+                className="flex-1 text-center px-1 py-[1px] rounded bg-[#0AC8B9]/20 text-[#0AC8B9] hover:bg-[#0AC8B9]/35 font-bold leading-tight whitespace-nowrap"
               >
-                Dán
+                Dán mã
               </button>
               <button
                 type="button"
                 onClick={handleRegenerateSquadCode}
                 title="Tạo mã phòng mới & copy"
-                className="p-0.5 rounded hover:bg-[#C8AA6E]/20 text-[#C8AA6E]"
+                className="p-0.5 rounded hover:bg-[#C8AA6E]/20 text-[#C8AA6E] shrink-0"
               >
                 <RefreshCw className="w-2.5 h-2.5" />
               </button>
-            </>
+            </div>
           )}
         </div>
-      )}
-
-      {/* Pro Chat Hint Strip in Clock Mode */}
-      {timeDisplayMode === "clock" && !collapsed && activeChatHintLine && (
-        <button
-          type="button"
-          onClick={handleCopyTimers}
-          title="Nhìn lướt để gõ nhanh vào chat (VD: mid 1310) hoặc bấm để Copy"
-          className="rounded bg-[#06101E]/90 border border-[#0AC8B9]/40 px-1.5 py-[2px] text-[8.5px] font-mono font-bold text-[#0AC8B9] whitespace-nowrap shadow-[0_1px_4px_rgba(0,0,0,0.9)] hover:border-[#0AC8B9]"
-        >
-          {activeChatHintLine}
-        </button>
       )}
 
       {/* Floating Transparent Icon Grid */}
@@ -1171,11 +980,6 @@ function App() {
                 >
                   <div className="w-full flex items-center justify-between gap-1">
                     <div className="flex items-center gap-0.5">
-                      {hotkeysEnabled && (
-                        <span className="bg-[#010A13] border border-[#0AC8B9]/65 rounded-sm px-[2px] text-[6.5px] font-black leading-none text-[#0AC8B9]">
-                          {enemy.slotIndex + 1}
-                        </span>
-                      )}
                       {enemy.championIconUrl ? (
                         <img
                           src={enemy.championIconUrl}
@@ -1246,11 +1050,6 @@ function App() {
                   <span className="absolute -bottom-0.5 -right-0.5 bg-[#010A13] border border-[#C8AA6E]/60 rounded-sm px-[2px] text-[7px] font-bold leading-none text-[#F0E6D2]">
                     {enemy.level}
                   </span>
-                  {hotkeysEnabled && (
-                    <span className="absolute -top-0.5 -left-0.5 bg-[#010A13] border border-[#0AC8B9]/65 rounded-sm px-[2px] text-[6.5px] font-black leading-none text-[#0AC8B9]">
-                      {enemy.slotIndex + 1}
-                    </span>
-                  )}
                 </div>
 
                 {renderSlotButton(enemy, "D")}
